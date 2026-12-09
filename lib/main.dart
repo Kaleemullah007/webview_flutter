@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -7,6 +8,7 @@ import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'package:print_bluetooth_thermal/print_bluetooth_thermal.dart';
 import 'package:esc_pos_utils_plus/esc_pos_utils_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:image/image.dart' as img;
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -174,6 +176,7 @@ class _ThermalWebViewAppState extends State<ThermalWebViewApp> {
     String title = 'PRINT RECEIPT';
     String body = rawMessage;
     String qr = '';
+    String? logoBase64;
 
     try {
       final decoded = jsonDecode(rawMessage);
@@ -181,9 +184,26 @@ class _ThermalWebViewAppState extends State<ThermalWebViewApp> {
         title = (decoded['title'] ?? 'RECEIPT').toString();
         body = (decoded['body'] ?? '').toString();
         qr = (decoded['qr'] ?? '').toString();
+        final rawLogo = decoded['logo'];
+        logoBase64 = rawLogo == null ? null : rawLogo.toString();
       }
     } catch (_) {
       // سادہ ٹیکسٹ کی صورت میں
+    }
+
+    // Decode the logo (sent only when the website's "Print Logo on Receipt"
+    // setting is ON) into a raster image the thermal printer can print.
+    // Wrapped in its own try/catch so a missing/corrupt logo never blocks
+    // the rest of the receipt from printing — that already worked before
+    // this feature existed and must keep working exactly the same way.
+    img.Image? logoImage;
+    if (logoBase64 != null && logoBase64.isNotEmpty) {
+      try {
+        final Uint8List logoBytes = base64Decode(logoBase64);
+        logoImage = img.decodeImage(logoBytes);
+      } catch (_) {
+        logoImage = null;
+      }
     }
 
     final profile = await CapabilityProfile.load();
@@ -191,6 +211,17 @@ class _ThermalWebViewAppState extends State<ThermalWebViewApp> {
     List<int> bytes = [];
 
     bytes += generator.reset();
+
+    if (logoImage != null) {
+      try {
+        bytes += generator.image(logoImage, align: PosAlign.center);
+        bytes += generator.feed(1);
+      } catch (_) {
+        // Printer/driver rejected the raster command — skip the logo,
+        // still print the rest of the receipt normally.
+      }
+    }
+
     bytes += generator.text(
       title,
       styles: const PosStyles(
